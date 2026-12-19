@@ -14,9 +14,12 @@ Latest [Version](https://github.com/trevorism/secure-utils/releases/latest)
 ```
 @Secure(Roles.USER) //Bearer token authorization for users 
 @Secure(Roles.ADMIN) //Bearer token authorization for admin users
-@Secure(Roles.SYSTEM) //Bearer token authorization for apps.
+@Secure(Roles.SYSTEM) //Bearer token authorization for platform apps. Tokens that carry a tenant claim are refused.
 //Allows internal tokens made specifically for this audience. The token must have Create permissions.
 @Secure(value = Roles.USER, authorizeAudience = true, allowInternal = true, permissions = "C") 
+//Also accepts tokens that carry a tenant claim: a tenant app's token, or an internal token minted for a tenant.
+//The route must limit itself to that tenant.
+@Secure(value = Roles.SYSTEM, allowInternal = true, allowTenant = true)
 ```
 
 ## How to Build
