@@ -12,6 +12,7 @@ public class SecureTest {
         Secure secure = new SecuredMethod().getClass().getMethods()[0].getAnnotation(Secure.class);
         assertEquals(Roles.USER, secure.value());
         assertFalse(secure.allowInternal());
+        assertFalse(secure.allowTenant());
         assertFalse(secure.authorizeAudience());
         assertTrue(secure.permissions().isEmpty());
     }

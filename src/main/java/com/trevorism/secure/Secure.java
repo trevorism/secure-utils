@@ -19,5 +19,7 @@ public @interface Secure {
     /** When true, long-lived tokens internal to trevorism are authorized to call the endpoint */
     boolean allowInternal() default false;
 
+    boolean allowTenant() default false;
+
     String permissions() default "";
 }
