@@ -2,6 +2,7 @@ package com.trevorism;
 
 import com.trevorism.secure.Secure;
 
+import java.time.Instant;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -15,6 +16,7 @@ public class ClaimProperties {
     private String permissions;
     private String type;
     private String tenant;
+    private Instant expiration;
 
     public String getId() {
         return id;
@@ -78,5 +80,13 @@ public class ClaimProperties {
 
     public void setPermissions(String permissions) {
         this.permissions = permissions;
+    }
+
+    public Instant getExpiration() {
+        return expiration;
+    }
+
+    public void setExpiration(Instant expiration) {
+        this.expiration = expiration;
     }
 }

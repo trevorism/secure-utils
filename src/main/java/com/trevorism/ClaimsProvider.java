@@ -27,7 +27,7 @@ public class ClaimsProvider {
         return createClaimProperties(parsedClaims);
     }
 
-    private static ClaimProperties createClaimProperties(Jws<Claims> parsedClaims) {
+    static ClaimProperties createClaimProperties(Jws<Claims> parsedClaims) {
         ClaimProperties claimProperties = new ClaimProperties();
         Claims claims = parsedClaims.getPayload();
         claimProperties.setSubject(claims.getSubject());
@@ -38,6 +38,7 @@ public class ClaimsProvider {
         claimProperties.setRole(claims.get(ROLE, String.class));
         claimProperties.setType(claims.get(ENTITY_TYPE, String.class));
         claimProperties.setTenant(claims.get(TENANT, String.class));
+        claimProperties.setExpiration(claims.getExpiration() == null ? null : claims.getExpiration().toInstant());
         return claimProperties;
     }
 }
