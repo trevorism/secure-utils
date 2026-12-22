@@ -23,10 +23,8 @@ public class TokenVerifier {
 
     public static final String DEFAULT_JWKS_URL = "https://auth.trevorism.com/.well-known/jwks.json";
     public static final String JWKS_URL_PROPERTY = "jwksUrl";
-    public static final String SIGNING_KEY_PROPERTY = "signingKey";
     public static final String EXPECTED_ISSUER = "https://trevorism.com";
     public static final String ACCESS_TOKEN_TYPE = "at+jwt";
-    public static final String LEGACY_ALGORITHM = "HS512";
     public static final int MAX_TOKEN_LENGTH = 8192;
     public static final Duration MAX_LIFETIME = Duration.ofHours(2);
     public static final Duration CLOCK_SKEW = Duration.ofSeconds(60);
@@ -34,13 +32,11 @@ public class TokenVerifier {
     private static final Gson gson = new Gson();
 
     private final JwksKeyCache keyCache;
-    private final String legacySigningKey;
     private final Clock clock;
     private final JwtParser parser;
 
-    public TokenVerifier(JwksKeyCache keyCache, String legacySigningKey, Clock clock) {
+    public TokenVerifier(JwksKeyCache keyCache, Clock clock) {
         this.keyCache = keyCache;
-        this.legacySigningKey = legacySigningKey == null || legacySigningKey.isBlank() ? null : legacySigningKey;
         this.clock = clock;
         this.parser = Jwts.parser()
                 .sig().clear().add(Jwts.SIG.RS256).and()
@@ -56,11 +52,13 @@ public class TokenVerifier {
         String jwksUrl = readProperty(properties, JWKS_URL_PROPERTY);
         URI jwksUri = URI.create(jwksUrl == null ? DEFAULT_JWKS_URL : jwksUrl);
         Clock clock = Clock.systemUTC();
-        return new TokenVerifier(new JwksKeyCache(new HttpJwksSource(jwksUri), clock), readProperty(properties, SIGNING_KEY_PROPERTY), clock);
+        JwksKeyCache keyCache = new JwksKeyCache(new HttpJwksSource(jwksUri), clock);
+        keyCache.preload();
+        return new TokenVerifier(keyCache, clock);
     }
 
-    public boolean acceptsLegacyTokens() {
-        return legacySigningKey != null;
+    public boolean hasUsableKeys() {
+        return keyCache.hasUsableKeys();
     }
 
     public ClaimProperties verify(String token) {
@@ -70,14 +68,10 @@ public class TokenVerifier {
         if (token.length() > MAX_TOKEN_LENGTH) {
             throw new TokenRejectedException("Token is longer than " + MAX_TOKEN_LENGTH + " characters");
         }
-        Map<?, ?> header = decodeHeader(token);
-        if (header.containsKey("kid")) {
-            return verifyPublishedKeyToken(token);
+        if (!decodeHeader(token).containsKey("kid")) {
+            throw new TokenRejectedException("Token has no key id");
         }
-        if (LEGACY_ALGORITHM.equals(header.get("alg")) && legacySigningKey != null) {
-            return ClaimsProvider.getClaims(token, legacySigningKey);
-        }
-        throw new TokenRejectedException("Token has no key id and legacy tokens are not accepted");
+        return verifyPublishedKeyToken(token);
     }
 
     private ClaimProperties verifyPublishedKeyToken(String token) {
