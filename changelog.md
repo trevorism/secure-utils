@@ -4,10 +4,13 @@ Trust only the published key set (M4). Breaking: tokens signed with the former s
 
 - Removed `signingKey`, `ClaimsProvider.getClaims(token, signingKey)`, `TokenVerifier.acceptsLegacyTokens()`, and the
   `TokenVerifier` constructor's legacy key parameter. A token without a `kid` is refused.
-- `TokenVerifier.create` preloads the key set in the background. Requests never fetch while usable keys are held; expired
-  keys and unknown `kid`s trigger one background refresh at most once a minute.
-- With no usable keys (cold start, or keys over an hour stale), lookups retry every 5 seconds instead of every minute, so an
-  instance idle for over an hour no longer refuses tokens for up to a minute after one failed fetch.
+- `TokenVerifier.create` preloads the key set in the background. Request threads never fetch it themselves: on App Engine
+  they share one Netty event loop thread per instance, so a fetch on a request thread stalled every request on the instance.
+- While usable keys are held, lookups never wait; expired keys and unknown `kid`s trigger one background load at most once a
+  minute.
+- With no usable keys (cold start, or keys over an hour stale), a lookup starts or joins the background load and waits at most
+  one second for it, and loads are retried every 5 seconds instead of every minute, so an instance idle for over an hour no
+  longer refuses tokens for up to a minute after one failed fetch.
 - A key set with no RS256 signing keys counts as a failed load, and failed loads are logged through SLF4J.
 - Added `hasUsableKeys()` to `TokenVerifier` and `JwksKeyCache`.
 

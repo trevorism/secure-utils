@@ -7,19 +7,21 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.security.KeyPair;
 import java.security.interfaces.ECPublicKey;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -37,8 +39,9 @@ public class JwksKeyCacheTest {
     private final JwksKeyCache cache = new JwksKeyCache(source, clock, executor);
 
     @Test
-    public void fetchesOnTheFirstLookupAndServesFromMemoryUntilTheTimeToLiveElapses() {
+    public void loadsOnTheFirstLookupAndServesFromMemoryUntilTheTimeToLiveElapses() {
         assertEquals(FIRST.getPublic(), cache.find(FIRST_KID).toKey());
+        executor.runsImmediately = false;
         clock.advance(JwksKeyCache.TIME_TO_LIVE);
         assertNotNull(cache.find(FIRST_KID));
         assertEquals(1, source.fetchCount);
@@ -48,6 +51,7 @@ public class JwksKeyCacheTest {
     @Test
     public void refreshesInTheBackgroundOnceTheTimeToLiveElapsesWhileServingTheCurrentKeys() {
         cache.find(FIRST_KID);
+        executor.runsImmediately = false;
         clock.advance(JwksKeyCache.TIME_TO_LIVE.plusSeconds(1));
         assertNotNull(cache.find(FIRST_KID));
         assertEquals(1, source.fetchCount);
@@ -62,20 +66,21 @@ public class JwksKeyCacheTest {
     }
 
     @Test
-    public void queuesOneBackgroundRefreshAtATime() {
+    public void startsOneLoadAtATime() {
         cache.find(FIRST_KID);
+        executor.runsImmediately = false;
         clock.advance(JwksKeyCache.TIME_TO_LIVE.plusSeconds(1));
         cache.find(FIRST_KID);
         cache.find(FIRST_KID);
         cache.find("unknown");
+        cache.preload();
         assertEquals(1, executor.queuedCount());
     }
 
     @Test
     public void refreshesForAnUnknownKidAtMostOncePerInterval() {
         cache.find(FIRST_KID);
-        assertNull(cache.find("unknown"));
-        executor.runQueued();
+        executor.runsImmediately = false;
         assertNull(cache.find("unknown"));
         clock.advance(JwksKeyCache.REFRESH_RETRY_INTERVAL.minusSeconds(1));
         assertNull(cache.find("unknown"));
@@ -88,6 +93,7 @@ public class JwksKeyCacheTest {
     @Test
     public void findsARotatedKeyOnceTheBackgroundRefreshCompletes() {
         cache.find(FIRST_KID);
+        executor.runsImmediately = false;
         source.keySet = TestKeySets.keySet(TestKeySets.signingJwk(FIRST), TestKeySets.signingJwk(SECOND));
         clock.advance(JwksKeyCache.REFRESH_RETRY_INTERVAL);
         assertNull(cache.find(SECOND_KID));
@@ -100,6 +106,7 @@ public class JwksKeyCacheTest {
     public void dropsARetiredKeyOnTheNextRefresh() {
         source.keySet = TestKeySets.keySet(TestKeySets.signingJwk(FIRST), TestKeySets.signingJwk(SECOND));
         cache.find(FIRST_KID);
+        executor.runsImmediately = false;
         source.keySet = TestKeySets.keySet(TestKeySets.signingJwk(SECOND));
         clock.advance(JwksKeyCache.TIME_TO_LIVE.plusSeconds(1));
         cache.find(SECOND_KID);
@@ -124,6 +131,7 @@ public class JwksKeyCacheTest {
     @Test
     public void servesTheLastKeysWhileTheSourceIsDownForUpToAnHour() {
         cache.find(FIRST_KID);
+        executor.runsImmediately = false;
         source.unavailable = true;
         clock.advance(JwksKeyCache.MAX_STALENESS);
         assertNotNull(cache.find(FIRST_KID));
@@ -154,9 +162,9 @@ public class JwksKeyCacheTest {
         clock.advance(JwksKeyCache.MAX_STALENESS.minusSeconds(1));
         source.unavailable = true;
         cache.find(FIRST_KID);
-        executor.runQueued();
         clock.advance(Duration.ofSeconds(2));
         assertNull(cache.find(FIRST_KID));
+        assertEquals(2, source.fetchCount);
         clock.advance(JwksKeyCache.UNUSABLE_RETRY_INTERVAL);
         source.unavailable = false;
         assertNotNull(cache.find(FIRST_KID));
@@ -168,7 +176,6 @@ public class JwksKeyCacheTest {
         source.keySet = "{\"keys\": not json";
         clock.advance(JwksKeyCache.TIME_TO_LIVE.plusSeconds(1));
         cache.find(FIRST_KID);
-        executor.runQueued();
         assertNotNull(cache.find(FIRST_KID));
         assertEquals(2, source.fetchCount);
     }
@@ -179,8 +186,8 @@ public class JwksKeyCacheTest {
         source.keySet = TestKeySets.keySet(rsaJwkWith("rs512", "alg", "RS512"));
         clock.advance(JwksKeyCache.TIME_TO_LIVE.plusSeconds(1));
         cache.find(FIRST_KID);
-        executor.runQueued();
         assertNotNull(cache.find(FIRST_KID));
+        assertEquals(2, source.fetchCount);
     }
 
     @Test
@@ -203,7 +210,6 @@ public class JwksKeyCacheTest {
         assertNotNull(cache.find(FIRST_KID));
         for (String kid : List.of("rs512", "encryption", "no-alg", "ec", "ec-labelled-rs256", "oct")) {
             assertNull(cache.find(kid), kid);
-            executor.runQueued();
         }
     }
 
@@ -215,6 +221,7 @@ public class JwksKeyCacheTest {
 
     @Test
     public void preloadsInTheBackground() {
+        executor.runsImmediately = false;
         assertFalse(cache.hasUsableKeys());
         cache.preload();
         assertEquals(0, source.fetchCount);
@@ -225,7 +232,7 @@ public class JwksKeyCacheTest {
     }
 
     @Test
-    public void queuesAnotherRefreshAfterTheExecutorRefusesOne() {
+    public void startsAnotherLoadAfterTheExecutorRefusesOne() {
         AtomicInteger offered = new AtomicInteger();
         JwksKeyCache refusingFirst = new JwksKeyCache(source, clock, task -> {
             if (offered.incrementAndGet() == 1) {
@@ -240,7 +247,52 @@ public class JwksKeyCacheTest {
     }
 
     @Test
-    public void aLookupWithoutKeysWaitsForASlowInFlightRefreshInsteadOfFetchingAgain() throws Exception {
+    public void aLookupWithoutKeysWaitsForTheBackgroundLoadWithoutFetchingOnItsOwnThread() {
+        AtomicReference<Thread> fetchedOn = new AtomicReference<>();
+        JwksSource recordingSource = () -> {
+            fetchedOn.set(Thread.currentThread());
+            return source.keySet;
+        };
+        JwksKeyCache backgroundCache = new JwksKeyCache(recordingSource, Clock.systemUTC());
+
+        assertNotNull(backgroundCache.find(FIRST_KID));
+        assertNotNull(fetchedOn.get());
+        assertNotEquals(Thread.currentThread(), fetchedOn.get());
+    }
+
+    @Test
+    public void aLookupGivesUpAfterTheWaitWhileTheLoadCarriesOn() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger fetches = new AtomicInteger();
+        JwksSource slowSource = () -> {
+            fetches.incrementAndGet();
+            try {
+                release.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                throw new IOException(e);
+            }
+            return source.keySet;
+        };
+        Duration wait = Duration.ofMillis(200);
+        JwksKeyCache slowCache = new JwksKeyCache(slowSource, Clock.systemUTC(), task -> Thread.ofVirtual().start(task), wait);
+
+        long started = System.nanoTime();
+        assertNull(slowCache.find(FIRST_KID));
+        Duration waited = Duration.ofNanos(System.nanoTime() - started);
+        assertTrue(waited.compareTo(wait.minusMillis(50)) >= 0, waited.toString());
+        assertTrue(waited.compareTo(Duration.ofSeconds(2)) < 0, waited.toString());
+
+        release.countDown();
+        Instant deadline = Instant.now().plusSeconds(5);
+        while (!slowCache.hasUsableKeys() && Instant.now().isBefore(deadline)) {
+            Thread.sleep(10);
+        }
+        assertNotNull(slowCache.find(FIRST_KID));
+        assertEquals(1, fetches.get());
+    }
+
+    @Test
+    public void aLookupJoinsALoadAlreadyInFlightInsteadOfGivingUp() throws Exception {
         CountDownLatch fetching = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         AtomicInteger fetches = new AtomicInteger();
@@ -254,17 +306,21 @@ public class JwksKeyCacheTest {
             }
             return source.keySet;
         };
-        JwksKeyCache slowCache = new JwksKeyCache(slowSource, clock, task -> Thread.ofVirtual().start(task));
+        JwksKeyCache slowCache = new JwksKeyCache(slowSource, clock, task -> Thread.ofVirtual().start(task), Duration.ofSeconds(5));
         slowCache.preload();
         assertTrue(fetching.await(5, TimeUnit.SECONDS));
-        clock.advance(JwksKeyCache.UNUSABLE_RETRY_INTERVAL.plusSeconds(1));
 
-        CompletableFuture<Object> lookup = CompletableFuture.supplyAsync(() -> slowCache.find(FIRST_KID));
-        Thread.sleep(100);
-        assertFalse(lookup.isDone());
-        release.countDown();
+        Thread.ofVirtual().start(() -> {
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException ignored) {
+            }
+            release.countDown();
+        });
 
-        assertNotNull(lookup.get(5, TimeUnit.SECONDS));
+        long started = System.nanoTime();
+        assertNotNull(slowCache.find(FIRST_KID));
+        assertTrue(Duration.ofNanos(System.nanoTime() - started).compareTo(Duration.ofSeconds(2)) < 0);
         assertEquals(1, fetches.get());
     }
 

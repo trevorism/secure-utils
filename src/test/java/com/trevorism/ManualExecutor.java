@@ -7,10 +7,15 @@ import java.util.concurrent.Executor;
 class ManualExecutor implements Executor {
 
     private final Queue<Runnable> queued = new ArrayDeque<>();
+    boolean runsImmediately = true;
 
     @Override
     public void execute(Runnable task) {
-        queued.add(task);
+        if (runsImmediately) {
+            task.run();
+        } else {
+            queued.add(task);
+        }
     }
 
     int queuedCount() {

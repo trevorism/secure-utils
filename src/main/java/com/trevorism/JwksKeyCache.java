@@ -13,14 +13,18 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 public class JwksKeyCache {
 
     public static final Duration TIME_TO_LIVE = Duration.ofMinutes(10);
     public static final Duration REFRESH_RETRY_INTERVAL = Duration.ofSeconds(60);
     public static final Duration UNUSABLE_RETRY_INTERVAL = Duration.ofSeconds(5);
+    public static final Duration UNUSABLE_WAIT = Duration.ofSeconds(1);
     public static final Duration MAX_STALENESS = Duration.ofHours(1);
     public static final String RS256 = "RS256";
 
@@ -28,23 +32,29 @@ public class JwksKeyCache {
 
     private final JwksSource source;
     private final Clock clock;
-    private final Executor refreshExecutor;
-    private final AtomicBoolean refreshQueued = new AtomicBoolean();
+    private final Executor loadExecutor;
+    private final Duration unusableWait;
     private volatile LoadedKeys loaded = LoadedKeys.NONE;
     private volatile Instant lastAttemptAt;
+    private CompletableFuture<Void> inFlight;
 
     public JwksKeyCache(JwksSource source, Clock clock) {
-        this(source, clock, task -> Thread.ofVirtual().name("jwks-refresh").start(task));
+        this(source, clock, task -> Thread.ofVirtual().name("jwks-load").start(task));
     }
 
-    public JwksKeyCache(JwksSource source, Clock clock, Executor refreshExecutor) {
+    public JwksKeyCache(JwksSource source, Clock clock, Executor loadExecutor) {
+        this(source, clock, loadExecutor, UNUSABLE_WAIT);
+    }
+
+    JwksKeyCache(JwksSource source, Clock clock, Executor loadExecutor, Duration unusableWait) {
         this.source = source;
         this.clock = clock;
-        this.refreshExecutor = refreshExecutor;
+        this.loadExecutor = loadExecutor;
+        this.unusableWait = unusableWait;
     }
 
     public void preload() {
-        queueRefresh();
+        load();
     }
 
     public boolean hasUsableKeys() {
@@ -58,39 +68,59 @@ public class JwksKeyCache {
         Instant now = clock.instant();
         LoadedKeys keys = loaded;
         if (!keys.usableAt(now)) {
-            keys = loadWhileUnusable(now);
+            keys = awaitLoad(now);
         } else if ((keys.olderThan(TIME_TO_LIVE, now) || !keys.contains(kid)) && attemptAllowed(now, REFRESH_RETRY_INTERVAL)) {
-            queueRefresh();
+            load();
         }
         return keys.usableAt(now) ? keys.get(kid) : null;
     }
 
-    private synchronized LoadedKeys loadWhileUnusable(Instant now) {
-        if (!loaded.usableAt(now) && attemptAllowed(now, UNUSABLE_RETRY_INTERVAL)) {
-            fetch(now);
+    private LoadedKeys awaitLoad(Instant now) {
+        CompletableFuture<Void> load = loadInFlight();
+        if (load == null && attemptAllowed(now, UNUSABLE_RETRY_INTERVAL)) {
+            load = load();
+        }
+        if (load != null) {
+            try {
+                load.get(unusableWait.toMillis(), TimeUnit.MILLISECONDS);
+            } catch (TimeoutException | ExecutionException ignored) {
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
         }
         return loaded;
     }
 
-    private void queueRefresh() {
-        if (!refreshQueued.compareAndSet(false, true)) {
-            return;
-        }
-        try {
-            refreshExecutor.execute(this::refreshInBackground);
-        } catch (RuntimeException e) {
-            refreshQueued.set(false);
-            log.warn("Unable to schedule a refresh of the published key set: {}", e.toString());
-        }
+    private synchronized CompletableFuture<Void> loadInFlight() {
+        return inFlight;
     }
 
-    private void refreshInBackground() {
+    private synchronized CompletableFuture<Void> load() {
+        if (inFlight != null) {
+            return inFlight;
+        }
+        CompletableFuture<Void> load = new CompletableFuture<>();
+        inFlight = load;
         try {
-            synchronized (this) {
-                fetch(clock.instant());
-            }
+            loadExecutor.execute(() -> runLoad(load));
+        } catch (RuntimeException e) {
+            inFlight = null;
+            load.complete(null);
+            log.warn("Unable to start loading the published key set: {}", e.toString());
+        }
+        return load;
+    }
+
+    private void runLoad(CompletableFuture<Void> load) {
+        try {
+            fetch(clock.instant());
         } finally {
-            refreshQueued.set(false);
+            synchronized (this) {
+                if (inFlight == load) {
+                    inFlight = null;
+                }
+            }
+            load.complete(null);
         }
     }
 

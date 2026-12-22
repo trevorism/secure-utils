@@ -39,11 +39,13 @@ A token is refused unless it is at most 8 KB, has `alg` RS256, `typ` `at+jwt`, a
 was not issued in the future, and lives at most two hours. Clock skew is 60 seconds. If a published key carries a `tenant` member,
 the token's `tenant` claim must match it.
 
-`create` starts loading the key set in the background, so it is usually ready before the first token arrives. Requests never
-wait on a fetch while usable keys are held: once keys are 10 minutes old, or a token names an unknown `kid`, one background
-refresh runs, at most once a minute. If auth cannot be reached, the last key set is used for up to an hour. With no usable keys,
-a request loads the set itself, retrying at most every 5 seconds, and every token is refused until it succeeds. Failed loads are
-logged as warnings. `hasUsableKeys()` reports whether tokens can currently be verified.
+`create` starts loading the key set in the background, so it is usually ready before the first token arrives. Request threads
+never fetch the key set themselves, which matters on App Engine, where requests share one Netty event loop thread per instance.
+While usable keys are held, lookups never wait: once keys are 10 minutes old, or a token names an unknown `kid`, one background
+load runs, at most once a minute. If auth cannot be reached, the last key set is used for up to an hour. With no usable keys, a
+lookup starts or joins the background load and waits at most one second for it; loads are retried at most every 5 seconds, and
+tokens are refused until one succeeds. Failed loads are logged as warnings. `hasUsableKeys()` reports whether tokens can
+currently be verified.
 
 ## How to Build
 `gradle clean build`
