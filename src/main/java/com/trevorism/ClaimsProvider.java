@@ -2,11 +2,6 @@ package com.trevorism;
 
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jws;
-import io.jsonwebtoken.Jwts;
-import io.jsonwebtoken.io.Decoders;
-import io.jsonwebtoken.security.Keys;
-
-import javax.crypto.SecretKey;
 
 public class ClaimsProvider {
 
@@ -15,17 +10,6 @@ public class ClaimsProvider {
     public static final String ENTITY_TYPE = "entityType";
     public static final String TENANT = "tenant";
     public static final String PERMISSIONS = "permissions";
-
-    public static ClaimProperties getClaims(String bearerToken, String signingKey) {
-        SecretKey decodedKey = Keys.hmacShaKeyFor(Decoders.BASE64.decode(signingKey));
-        Jws<Claims> parsedClaims = Jwts.parser()
-                .clockSkewSeconds(120)
-                .verifyWith(decodedKey)
-                .build()
-                .parseSignedClaims(bearerToken);
-
-        return createClaimProperties(parsedClaims);
-    }
 
     static ClaimProperties createClaimProperties(Jws<Claims> parsedClaims) {
         ClaimProperties claimProperties = new ClaimProperties();

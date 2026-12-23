@@ -8,7 +8,6 @@ import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.MissingClaimException;
 import io.jsonwebtoken.PrematureJwtException;
-import io.jsonwebtoken.io.Encoders;
 import io.jsonwebtoken.security.MacAlgorithm;
 import io.jsonwebtoken.security.SignatureException;
 import org.junit.jupiter.api.Test;
@@ -24,16 +23,17 @@ import java.security.KeyPair;
 import java.security.Signature;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -45,12 +45,11 @@ public class TokenVerifierTest {
     private static final KeyPair UNPUBLISHED = TestKeySets.newRsaKeyPair();
     private static final String PUBLISHED_KID = TestKeySets.thumbprintKid(PUBLISHED);
     private static final SecretKey LEGACY_KEY = Jwts.SIG.HS512.key().build();
-    private static final String LEGACY_KEY_BASE64 = Encoders.BASE64.encode(LEGACY_KEY.getEncoded());
     private static final Gson gson = new Gson();
 
     private final MutableClock clock = new MutableClock(Instant.parse("2026-12-21T12:00:00Z"));
     private final FakeJwksSource jwksSource = new FakeJwksSource(TestKeySets.keySet(TestKeySets.signingJwk(PUBLISHED)));
-    private final TokenVerifier verifier = verifierWithLegacyKey(null);
+    private final TokenVerifier verifier = new TokenVerifier(new JwksKeyCache(jwksSource, clock, Runnable::run), clock);
 
     @Test
     public void verifiesATokenSignedByAPublishedKey() {
@@ -132,13 +131,13 @@ public class TokenVerifierTest {
     }
 
     @Test
-    public void rejectsALegacyAlgorithmTokenThatCarriesAKidEvenWhenLegacyTokensAreAccepted() {
+    public void rejectsAnHs512TokenThatCarriesAPublishedKid() {
         String token = Jwts.builder()
                 .header().keyId(PUBLISHED_KID).type(TokenVerifier.ACCESS_TOKEN_TYPE).and()
                 .claims(claims())
                 .signWith(LEGACY_KEY, Jwts.SIG.HS512)
                 .compact();
-        assertThrows(JwtException.class, () -> verifierWithLegacyKey(LEGACY_KEY_BASE64).verify(token));
+        assertThrows(JwtException.class, () -> verifier.verify(token));
     }
 
     @Test
@@ -149,7 +148,7 @@ public class TokenVerifierTest {
         header.remove("kid");
         String withoutKid = base64Url(gson.toJson(header)) + "." + base64Url(gson.toJson(claims())) + ".";
         assertThrows(JwtException.class, () -> verifier.verify(withKid));
-        assertThrows(TokenRejectedException.class, () -> verifierWithLegacyKey(LEGACY_KEY_BASE64).verify(withoutKid));
+        assertThrows(TokenRejectedException.class, () -> verifier.verify(withoutKid));
     }
 
     @Test
@@ -346,55 +345,26 @@ public class TokenVerifierTest {
     }
 
     @Test
-    public void acceptsLegacyTokensWhenTheLegacySigningKeyIsConfigured() {
-        Instant expiration = Instant.now().plus(Duration.ofMinutes(15)).truncatedTo(ChronoUnit.SECONDS);
-        String token = Jwts.builder()
-                .subject("legacy-user")
-                .claim("role", "user")
-                .issuedAt(new Date())
-                .expiration(Date.from(expiration))
-                .signWith(LEGACY_KEY)
-                .compact();
-        ClaimProperties claims = verifierWithLegacyKey(LEGACY_KEY_BASE64).verify(token);
-        assertEquals("legacy-user", claims.getSubject());
-        assertEquals(expiration, claims.getExpiration());
-    }
-
-    @Test
-    public void acceptsCompressedLegacyInternalTokens() {
-        String token = Jwts.builder()
+    public void rejectsLegacyTokensSignedWithTheFormerSharedKey() {
+        String compressed = Jwts.builder()
                 .subject("internal-user")
                 .claim("role", "internal")
                 .expiration(Date.from(Instant.now().plus(Duration.ofHours(2))))
                 .signWith(LEGACY_KEY)
                 .compressWith(Jwts.ZIP.GZIP)
                 .compact();
-        assertEquals("internal", verifierWithLegacyKey(LEGACY_KEY_BASE64).verify(token).getRole());
+        assertThrows(TokenRejectedException.class, () -> verifier.verify(legacyToken(Jwts.SIG.HS512)));
+        assertThrows(TokenRejectedException.class, () -> verifier.verify(compressed));
+        assertEquals(0, jwksSource.fetchCount);
     }
 
     @Test
-    public void rejectsLegacyTokensWhenNoLegacySigningKeyIsConfigured() {
-        String token = legacyToken(Jwts.SIG.HS512);
-        assertThrows(TokenRejectedException.class, () -> verifier.verify(token));
-        assertThrows(TokenRejectedException.class, () -> verifierWithLegacyKey(" ").verify(token));
-    }
-
-    @Test
-    public void rejectsLegacyTokensSignedWithOtherHmacAlgorithms() {
-        assertThrows(TokenRejectedException.class, () -> verifierWithLegacyKey(LEGACY_KEY_BASE64).verify(legacyToken(Jwts.SIG.HS256)));
-    }
-
-    @Test
-    public void rejectsLegacyTokensSignedWithAnotherKey() {
-        String otherKey = Encoders.BASE64.encode(Jwts.SIG.HS512.key().build().getEncoded());
-        assertThrows(SignatureException.class, () -> verifierWithLegacyKey(otherKey).verify(legacyToken(Jwts.SIG.HS512)));
-    }
-
-    @Test
-    public void reportsWhetherLegacyTokensAreAccepted() {
-        assertTrue(verifierWithLegacyKey(LEGACY_KEY_BASE64).acceptsLegacyTokens());
-        assertFalse(verifierWithLegacyKey(null).acceptsLegacyTokens());
-        assertFalse(verifierWithLegacyKey("").acceptsLegacyTokens());
+    public void reportsWhetherItHoldsUsableKeys() {
+        assertFalse(verifier.hasUsableKeys());
+        verifier.verify(signed(header(), claims()));
+        assertTrue(verifier.hasUsableKeys());
+        clock.advance(JwksKeyCache.MAX_STALENESS.plusSeconds(1));
+        assertFalse(verifier.hasUsableKeys());
     }
 
     @Test
@@ -415,24 +385,41 @@ public class TokenVerifierTest {
             claims.put("iat", now);
             claims.put("exp", now + Duration.ofMinutes(15).toSeconds());
             assertEquals("user-1", created.verify(signed(header(), claims)).getSubject());
-            assertFalse(created.acceptsLegacyTokens());
+            assertTrue(created.hasUsableKeys());
         } finally {
             server.stop(0);
         }
     }
 
     @Test
-    public void createReadsTheLegacySigningKey() {
-        assertTrue(TokenVerifier.create(Map.of(TokenVerifier.SIGNING_KEY_PROPERTY, LEGACY_KEY_BASE64)::get).acceptsLegacyTokens());
+    public void createPreloadsTheConfiguredKeySetBeforeTheFirstToken() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        byte[] body = jwksSource.keySet.getBytes(StandardCharsets.UTF_8);
+        server.createContext("/.well-known/jwks.json", exchange -> {
+            requests.incrementAndGet();
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            String jwksUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/.well-known/jwks.json";
+            TokenVerifier created = TokenVerifier.create(Map.of(TokenVerifier.JWKS_URL_PROPERTY, jwksUrl)::get);
+            Instant deadline = Instant.now().plusSeconds(5);
+            while (!created.hasUsableKeys() && Instant.now().isBefore(deadline)) {
+                Thread.sleep(10);
+            }
+            assertTrue(created.hasUsableKeys());
+            assertEquals(1, requests.get());
+        } finally {
+            server.stop(0);
+        }
     }
 
     @Test
     public void createToleratesAMissingPropertiesFile() {
-        assertFalse(TokenVerifier.create(new ClasspathBasedPropertiesProvider("missing.properties")).acceptsLegacyTokens());
-    }
-
-    private TokenVerifier verifierWithLegacyKey(String legacySigningKey) {
-        return new TokenVerifier(new JwksKeyCache(jwksSource, clock), legacySigningKey, clock);
+        assertNotNull(TokenVerifier.create(new ClasspathBasedPropertiesProvider("missing.properties")));
     }
 
     private void bindPublishedKeyToTenant(String tenant) {
