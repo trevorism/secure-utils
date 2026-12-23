@@ -1,3 +1,8 @@
+## 8.0.1
+
+Align dependencies with Micronaut platform 5.2.11, so services that use the platform resolve one version of each:
+slf4j-api 2.0.18 (the platform's version) and gson 2.15.0. Built with Gradle 9.9.4.
+
 ## 8.0.0
 
 Trust only the published key set (M4). Breaking: tokens signed with the former shared HS512 key are refused.
